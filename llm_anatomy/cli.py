@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """命令行入口：inspect / budget。"""
 import argparse
+import json
 import os
 import sys
 
@@ -149,6 +150,152 @@ def cmd_budget(args) -> int:
     return 0
 
 
+def _weight_bytes_for_profile(info):
+    if info.num_layers:
+        return weight_bytes(info, info.dtype)
+    if info.onnx:
+        bmap = {"float16": 2, "float32": 4, "bfloat16": 2, "int8": 1, "uint8": 1, "int32": 4, "int64": 8, "bool": 1}
+        total = 0.0
+        for dt, cnt in info.onnx.get("init_params", {}).items():
+            total += cnt * bmap.get(dt, 0)
+        return total or None
+    return None
+
+
+def run_profile_job(
+    info,
+    onnx_path,
+    provider="cpu",
+    threads=0,
+    prompt_len=24,
+    decode_steps=8,
+    warmup=1,
+    with_ops=True,
+    bandwidth=None,
+    batch=1,
+    decode_warmup=1,
+):
+    from .profile import profile_onnx
+
+    result = profile_onnx(
+        onnx_path,
+        provider=provider,
+        threads=threads,
+        prompt_len=prompt_len,
+        decode_steps=decode_steps,
+        warmup=warmup,
+        with_ops=with_ops,
+        decode_warmup=decode_warmup,
+    )
+    wb = _weight_bytes_for_profile(info)
+    if wb is not None and result.get("decode_avg_ms"):
+        kv_dtype = result.get("kv_dtype")
+        kv_tok = None
+        if info.num_layers and kv_dtype:
+            kv_tok = info.kv_bytes_per_token(kv_dtype) * batch
+        bytes_read = wb * batch + (kv_tok or 0.0) * prompt_len
+        eff_bw = bytes_read / (result["decode_avg_ms"] / 1000.0) / 1e9
+        result["bytes_read_per_token"] = int(bytes_read)
+        result["effective_bandwidth_gbps"] = round(eff_bw, 2)
+        if bandwidth:
+            result["bandwidth_utilization_pct"] = round(eff_bw / bandwidth * 100.0, 1)
+    return result
+
+
+def cmd_profile(args) -> int:
+    from .profile import format_profile_text
+
+    info = load_model(args.model, onnx_path=args.onnx)
+    onnx_path = args.onnx or (info.onnx or {}).get("path")
+    if not onnx_path or not os.path.isfile(onnx_path):
+        print("找不到 ONNX 文件；请把 model 指向带 onnx 子目录的模型目录，或用 --onnx 指定。", file=sys.stderr)
+        return 2
+
+    result = run_profile_job(
+        info,
+        onnx_path,
+        provider=args.provider,
+        threads=args.threads,
+        prompt_len=args.prompt_len,
+        decode_steps=args.decode_steps,
+        warmup=args.warmup,
+        with_ops=not args.no_profile_ops,
+        bandwidth=args.bandwidth,
+        batch=args.batch,
+        decode_warmup=args.decode_warmup,
+    )
+    print(f"模型: {info.name}")
+    print(format_profile_text(result))
+    if args.json_out:
+        with open(args.json_out, "w", encoding="utf-8") as f:
+            json.dump(result, f, ensure_ascii=False, indent=2)
+        print(f"\n已保存 JSON: {args.json_out}")
+    return 0
+
+
+def cmd_report(args) -> int:
+    from .report import write_report
+
+    info = load_model(args.model, onnx_path=args.onnx)
+    onnx_path = args.onnx or (info.onnx or {}).get("path")
+    out_dir = args.out_dir or os.path.join("reports", info.name or "model")
+
+    profile_result = None
+    if not args.skip_profile and onnx_path and os.path.isfile(onnx_path):
+        profile_result = run_profile_job(
+            info,
+            onnx_path,
+            provider=args.provider,
+            threads=args.threads,
+            prompt_len=args.prompt_len,
+            decode_steps=args.decode_steps,
+            warmup=args.warmup,
+            with_ops=not args.no_profile_ops,
+            bandwidth=args.bandwidth,
+            batch=args.batch,
+            decode_warmup=args.decode_warmup,
+        )
+    elif not args.skip_profile:
+        print("提示：没找到 ONNX 文件，报告里不包含运行时实测。", file=sys.stderr)
+
+    thread_scaling = None
+    if args.threads_list and onnx_path and os.path.isfile(onnx_path):
+        ts = [int(x) for x in args.threads_list.split(",") if x.strip()]
+        thread_scaling = {"threads": ts, "prefill_seconds": [], "decode_avg_ms": []}
+        for t in ts:
+            r = run_profile_job(
+                info,
+                onnx_path,
+                provider=args.provider,
+                threads=t,
+                prompt_len=args.prompt_len,
+                decode_steps=args.decode_steps,
+                warmup=args.warmup,
+                with_ops=False,
+                bandwidth=args.bandwidth,
+                batch=args.batch,
+                decode_warmup=args.decode_warmup,
+            )
+            thread_scaling["prefill_seconds"].append(r["prefill_seconds"])
+            thread_scaling["decode_avg_ms"].append(r["decode_avg_ms"])
+            print(f"线程 {t}: prefill {r['prefill_seconds']:.3f}s, decode {r['decode_avg_ms']:.1f} ms/token")
+
+    md_path = write_report(
+        info,
+        out_dir,
+        context=args.context,
+        batch=args.batch,
+        bandwidth_gbps=args.bandwidth,
+        memory_gib=args.memory_gib,
+        reserve_gib=args.reserve_gib,
+        profile_result=profile_result,
+        thread_scaling=thread_scaling,
+    )
+    print(f"报告: {md_path}")
+    print(f"图片目录: {out_dir}")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="llm-anatomy", description="大模型结构解析与运行资源分析")
     p.add_argument("--version", action="version", version=__version__)
@@ -168,6 +315,41 @@ def build_parser() -> argparse.ArgumentParser:
     pb.add_argument("--memory-gib", type=float, default=None, help="显存/内存上限 GiB")
     pb.add_argument("--reserve-gib", type=float, default=0.5, help="预留的框架/系统开销 GiB")
     pb.set_defaults(func=cmd_budget)
+
+    pp = sub.add_parser("profile", help="用 onnxruntime 实测 prefill/decode、算子耗时和有效带宽")
+    pp.add_argument("model", help="HF 模型目录或 ONNX 文件")
+    pp.add_argument("--onnx", default=None)
+    pp.add_argument("--provider", default="cpu", choices=["cpu", "cuda", "dml"], help="onnxruntime 执行后端")
+    pp.add_argument("--threads", type=int, default=0, help="intra_op_num_threads，0 表示用运行时默认")
+    pp.add_argument("--prompt-len", type=int, default=24)
+    pp.add_argument("--decode-steps", type=int, default=8)
+    pp.add_argument("--warmup", type=int, default=1)
+    pp.add_argument("--decode-warmup", type=int, default=1)
+    pp.add_argument("--batch", type=int, default=1, help="仅用于内存读取量估算")
+    pp.add_argument("--no-profile-ops", action="store_true", help="不采集算子级耗时（省一次模型加载）")
+    pp.add_argument("--bandwidth", type=float, default=None, help="理论带宽 GB/s，用来算有效带宽占比")
+    pp.add_argument("--json-out", default=None)
+    pp.set_defaults(func=cmd_profile)
+
+    pr = sub.add_parser("report", help="生成 Markdown 报告 + 图表（结构、预算、实测）")
+    pr.add_argument("model", help="HF 模型目录")
+    pr.add_argument("--onnx", default=None)
+    pr.add_argument("--out-dir", default=None, help="输出目录，默认 reports/<模型名>")
+    pr.add_argument("--context", type=int, default=4096)
+    pr.add_argument("--batch", type=int, default=1)
+    pr.add_argument("--bandwidth", type=float, default=360.0, help="理论带宽 GB/s，0 表示不估")
+    pr.add_argument("--memory-gib", type=float, default=6.0, help="显存上限 GiB，0 表示不算")
+    pr.add_argument("--reserve-gib", type=float, default=0.5)
+    pr.add_argument("--provider", default="cpu", choices=["cpu", "cuda", "dml"])
+    pr.add_argument("--threads", type=int, default=0)
+    pr.add_argument("--threads-list", default=None, help="线程扩展性测试，如 1,2,4,8")
+    pr.add_argument("--prompt-len", type=int, default=24)
+    pr.add_argument("--decode-steps", type=int, default=8)
+    pr.add_argument("--warmup", type=int, default=1)
+    pr.add_argument("--decode-warmup", type=int, default=1)
+    pr.add_argument("--no-profile-ops", action="store_true")
+    pr.add_argument("--skip-profile", action="store_true", help="只出结构/预算，不跑 onnxruntime")
+    pr.set_defaults(func=cmd_report)
     return p
 
 

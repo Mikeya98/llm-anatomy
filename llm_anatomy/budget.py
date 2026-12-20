@@ -35,6 +35,15 @@ def activation_estimate(info: ModelInfo, context: int, batch: int = 1, dtype: Op
     return float(batch) * context * info.hidden_size * _dtype_bytes(dt) * ACTIVATION_FACTOR
 
 
+def activation_dtype_for(info: ModelInfo, dtype: str) -> str:
+    """量化权重通常仍用 fp16/fp32 做计算，激活按模型实际 dtype 估。"""
+    dt = normalize_dtype(dtype)
+    model_dt = normalize_dtype(info.dtype)
+    if dt in ("int8", "uint8", "int4", "uint4") and model_dt in ("fp16", "bf16", "fp32"):
+        return model_dt
+    return dt
+
+
 def memory_breakdown(
     info: ModelInfo,
     dtype: str,
@@ -45,7 +54,7 @@ def memory_breakdown(
     w = weight_bytes(info, dtype)
     kv_dt = kv_dtype or info.dtype
     kv = kv_cache_bytes(info, context, batch, kv_dt)
-    act = activation_estimate(info, context, batch, dtype)
+    act = activation_estimate(info, context, batch, activation_dtype_for(info, dtype))
     return {"weights": w, "kv_cache": kv, "activation": act, "total": w + kv + act}
 
 

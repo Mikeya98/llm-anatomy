@@ -1,2 +1,4 @@
 onnx>=1.14
+onnxruntime>=1.16
+matplotlib>=3.5
 pytest>=7
