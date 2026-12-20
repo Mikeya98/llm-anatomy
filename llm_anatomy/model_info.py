@@ -202,12 +202,19 @@ def model_info_from_hf_config(cfg: Dict[str, Any], name: str = "") -> ModelInfo:
     heads = int(_first_key(cfg, ["num_attention_heads", "n_head"], 0))
     kv_heads = int(_first_key(cfg, ["num_key_value_heads", "n_head_kv"], heads))
     head_dim = int(cfg.get("head_dim") or (hidden // heads if heads else 0))
+    if "kv_lora_rank" in cfg and cfg.get("kv_lora_rank"):
+        qk_nope = int(cfg.get("qk_nope_head_dim", 0) or 0)
+        qk_rope = int(cfg.get("qk_rope_head_dim", 0) or 0)
+        if qk_nope or qk_rope:
+            head_dim = qk_nope + qk_rope
     inter = int(_first_key(cfg, ["intermediate_size", "ffn_dim", "n_inner"], 0))
     vocab = int(_first_key(cfg, ["vocab_size"], 0))
     max_pos = int(_first_key(cfg, ["max_position_embeddings", "n_positions", "seq_length"], 0))
     tie = bool(cfg.get("tie_word_embeddings", False))
     rope = cfg.get("rope_theta")
     sliding = cfg.get("sliding_window")
+    if cfg.get("use_sliding_window") is False:
+        sliding = None
     dtype = normalize_dtype(cfg.get("torch_dtype") or cfg.get("dtype"))
     architectures = list(cfg.get("architectures") or [])
 

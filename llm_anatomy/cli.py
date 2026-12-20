@@ -28,7 +28,15 @@ def cmd_inspect(args) -> int:
         arch = info.architectures[0] if info.architectures else info.model_type
         print(f"  来源: HF config  ({arch})")
         print(f"  架构: {info.model_type}    层数: {info.num_layers}    hidden: {info.hidden_size}    中间维: {info.intermediate_size}    词表: {info.vocab_size}")
-        print(f"  注意力: {info.attention} ({info.num_attention_heads} query 头 / {info.num_kv_heads} KV 头, head_dim {info.head_dim})")
+        if info.attention == "MLA":
+            c = info.raw_config
+            print(
+                f"  注意力: MLA ({info.num_attention_heads} 个 query 头, q_lora_rank={c.get('q_lora_rank')}, "
+                f"kv_lora_rank={c.get('kv_lora_rank')}, qk_nope={c.get('qk_nope_head_dim')}, "
+                f"qk_rope={c.get('qk_rope_head_dim')}, v_head={c.get('v_head_dim')})"
+            )
+        else:
+            print(f"  注意力: {info.attention} ({info.num_attention_heads} query 头 / {info.num_kv_heads} KV 头, head_dim {info.head_dim})")
         extra = []
         if info.sliding_window:
             extra.append(f"sliding_window={info.sliding_window}")

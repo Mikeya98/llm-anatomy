@@ -79,6 +79,39 @@ def test_budget_math():
     assert ctx == 59828
 
 
+def test_deepseek_v3_mla_moe():
+    cfg = {
+        "model_type": "deepseek_v3",
+        "hidden_size": 7168,
+        "intermediate_size": 18432,
+        "moe_intermediate_size": 2048,
+        "num_hidden_layers": 61,
+        "num_attention_heads": 128,
+        "num_key_value_heads": 128,
+        "n_routed_experts": 256,
+        "n_shared_experts": 1,
+        "num_experts_per_tok": 8,
+        "first_k_dense_replace": 3,
+        "q_lora_rank": 1536,
+        "kv_lora_rank": 512,
+        "qk_nope_head_dim": 128,
+        "qk_rope_head_dim": 64,
+        "v_head_dim": 128,
+        "vocab_size": 129280,
+        "max_position_embeddings": 163840,
+        "tie_word_embeddings": False,
+    }
+    info = model_info_from_hf_config(cfg)
+    assert info.attention == "MLA"
+    assert info.head_dim == 192
+    assert info.kv_cache_dim_per_token() == 512 + 64
+    total = info.total_params()
+    # 公开口径约 671B 总参数、每 token 激活约 37B
+    assert abs(total - 671e9) / 671e9 < 0.01
+    active = info.active_params_per_token()
+    assert abs(active - 37e9) / 37e9 < 0.05
+
+
 def test_moe_estimate():
     cfg = {
         "model_type": "qwen2_moe",

@@ -65,9 +65,17 @@ def build_report_markdown(
     lines.append(f"| hidden size | {info.hidden_size} |")
     lines.append(f"| 中间维 | {info.intermediate_size} |")
     lines.append(f"| 词表 | {_fmt_int(info.vocab_size)} |")
-    lines.append(
-        f"| 注意力 | {info.attention}：{info.num_attention_heads} 个 query 头 / {info.num_kv_heads} 个 KV 头 / head_dim {info.head_dim} |"
-    )
+    if info.attention == "MLA":
+        c = info.raw_config
+        lines.append(
+            f"| 注意力 | MLA：{info.num_attention_heads} 个 query 头，q_lora_rank={c.get('q_lora_rank')}，"
+            f"kv_lora_rank={c.get('kv_lora_rank')}，qk_nope={c.get('qk_nope_head_dim')}，"
+            f"qk_rope={c.get('qk_rope_head_dim')}，v_head={c.get('v_head_dim')} |"
+        )
+    else:
+        lines.append(
+            f"| 注意力 | {info.attention}：{info.num_attention_heads} 个 query 头 / {info.num_kv_heads} 个 KV 头 / head_dim {info.head_dim} |"
+        )
     lines.append(f"| 最大上下文 | {_fmt_int(info.max_position_embeddings)} |")
     lines.append(f"| RoPE theta | {info.rope_theta} |")
     lines.append(f"| tie_word_embeddings | {info.tie_word_embeddings} |")
